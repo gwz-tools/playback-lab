@@ -1,4 +1,4 @@
-# TELIK Playback Lab 0.1
+# TELIK Playback Lab 0.2
 
 Independent Android and Android TV diagnostic app, adult testing only. No private TELIK sources, keys, playlists, user accounts or cloud access. Public and authorized videos only; no bypass of access restrictions. Not a child-safe player, no automatic fallback or catalogue search.
 
@@ -11,3 +11,5 @@ Independent Android and Android TV diagnostic app, adult testing only. No privat
 - Test on phone and TOX1: same exact ID in SDK/raw and reference app, press play, note startup, audio/image, seek and at least 10 minutes; record WebView version and exact error; for RUTUBE/VK note manual visual result. Do not equate CI or page load with playback.
 - Official docs: https://developers.google.com/youtube/iframe_api_reference ; https://rutube.ru/info/embed/ ; https://github.com/PierfrancescoSoffritti/android-youtube-player
 - Build: Actions > Build Playback Lab; APK in artifact after successful build. Public standard Ubuntu runner; no secrets or release publishing. Local: JDK17, Android SDK36, Gradle 8.14.3; gradle :app:testDebugUnitTest :app:assembleDebug.
+
+0.2: ready-to-run public test fixtures from official YouTube Masha and the Bear and RUTUBE Soyuzmultfilm pages, plus YouTube documented API sample. These URLs are catalogue fixtures only; embedding and playback not verified. Choose a preset, then press play inside the provider controls. Title search is not supported. VK still requires a provider-issued public embed URL. Debug signing keys may vary between CI builds; uninstall ONLY the lab if Android reports signature mismatch (lab data will be lost).

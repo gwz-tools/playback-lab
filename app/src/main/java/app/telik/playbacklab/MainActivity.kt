@@ -28,21 +28,27 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(16,12,16,12) }
         root.addView(TextView(this).apply {
-            text="TELIK Playback Lab 0.1 • тест для взрослых\nТолько публичные разрешённые ролики. Вход в аккаунт не нужен."
+            text="TELIK Playback Lab 0.2 • тест для взрослых\nТолько публичные разрешённые ролики. Вход в аккаунт не нужен."
             textSize=16f
         })
-        input=EditText(this).apply { hint="YouTube ID / RUTUBE ID или URL / VK embed URL"; setSingleLine(true); inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI }
+        input=EditText(this).apply { hint="Вставь ссылку или выбери готовый тест"; setSingleLine(true); inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI }
         root.addView(input)
+        val presets=Button(this).apply {
+            text="Готовые тесты · Маша / контроль / RUTUBE"
+            setOnClickListener { choosePreset() }
+            isFocusable=true
+        }
+        root.addView(presets)
         val row1=LinearLayout(this)
         val row2=LinearLayout(this)
         fun button(row: LinearLayout, title: String, action: ()->Unit) {
             row.addView(Button(this).apply { text=title; setOnClickListener { action() }; isFocusable=true },LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f))
         }
-        button(row1,"YT SDK") { Inputs.youtube(input.text.toString())?.let { launchSdk(it) } ?: invalid() }
-        button(row1,"YT raw") { Inputs.youtube(input.text.toString())?.let { launchRaw(it) } ?: invalid() }
+        button(row1,"YT SDK") { youtubeInput()?.let { hideKeyboard(); launchSdk(it) } ?: invalid("YouTube") }
+        button(row1,"YT raw") { youtubeInput()?.let { hideKeyboard(); launchRaw(it) } ?: invalid("YouTube") }
         button(row1,"Стоп") { stop(); event("stopped") }
-        button(row2,"RUTUBE") { Inputs.rutube(input.text.toString())?.let { launchEmbed("rutube",it) } ?: invalid() }
-        button(row2,"VK Видео") { Inputs.vk(input.text.toString())?.let { launchEmbed("vk",it) } ?: invalid() }
+        button(row2,"RUTUBE") { Inputs.rutube(input.text.toString())?.let { hideKeyboard(); launchEmbed("rutube",it) } ?: invalid("RUTUBE") }
+        button(row2,"VK Видео") { Inputs.vk(input.text.toString())?.let { hideKeyboard(); launchEmbed("vk",it) } ?: invalid("VK") }
         button(row2,"Отчёт") {
             val i=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_TEXT,lines.joinToString("\n")) }
             startActivity(Intent.createChooser(i,"Диагностика"))
@@ -63,7 +69,49 @@ class MainActivity : Activity() {
         while(lines.size>100) lines.removeFirst()
         if(::output.isInitialized) output.text=lines.takeLast(4).joinToString("\n")
     }
-    private fun invalid() { event("invalid_input"); Toast.makeText(this,"Проверь ID или официальный embed URL",Toast.LENGTH_SHORT).show() }
+    private data class Preset(val title: String, val url: String, val provider: String)
+    private val presets = listOf(
+        Preset("YouTube • Маша и Медведь — Первая встреча", "https://www.youtube.com/watch?v=1V3ZY_TXKwU", "youtube"),
+        Preset("YouTube • Маша и Медведь — первые серии", "https://www.youtube.com/watch?v=5AaCJZ4xhcM", "youtube"),
+        Preset("YouTube • контрольный пример IFrame API", "https://www.youtube.com/watch?v=M7lc1UVf-VE", "youtube"),
+        Preset("RUTUBE • Зебра в клеточку — Сезон дождей (Союзмультфильм)", "https://rutube.ru/video/06d0c487ca68637a3c7bc89ac44b0213/", "rutube"),
+        Preset("RUTUBE • Зебра в клеточку — Мостик (Союзмультфильм)", "https://rutube.ru/video/f4ecb7842ad3d26d6770c6eeb96a1564/", "rutube")
+    )
+    private fun hideKeyboard() {
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(input.windowToken,0)
+        input.clearFocus()
+    }
+    private fun choosePreset() {
+        hideKeyboard()
+        android.app.AlertDialog.Builder(this).setTitle("Готовые тесты (не результаты поиска)")
+            .setItems(presets.map { it.title }.toTypedArray()) { _, which ->
+                val p=presets[which]; input.setText(p.url)
+                if(p.provider=="youtube") {
+                    android.app.AlertDialog.Builder(this).setTitle("Выбери тест для этого же видео")
+                        .setItems(arrayOf("YT SDK","YT raw")) { _, mode ->
+                            Inputs.youtube(p.url)?.let { if(mode==0) launchSdk(it) else launchRaw(it) }
+                        }.setNegativeButton("Отмена",null).show()
+                } else Inputs.rutube(p.url)?.let { launchEmbed("rutube",it) }
+            }.setNegativeButton("Отмена",null).show()
+    }
+    private fun youtubeInput(): String? {
+        val s=input.text.toString().trim()
+        return Inputs.youtube(s)
+    }
+    private fun invalid(provider: String) {
+        hideKeyboard()
+        event("invalid_input provider=$provider (player_not_started)")
+        val help=when(provider) {
+            "YouTube" -> "Введи ссылку youtube.com/watch?v=… или 11-символьный ID. Для Маши выбери готовый тест."
+            "RUTUBE" -> "Введи ссылку rutube.ru/video/… или выбери готовый тест."
+            else -> "На сайте VK Видео выбери публичный ролик и скопируй исходную ссылку video_ext.php из кода встраивания. Не вводи закрытые ссылки."
+        }
+        android.app.AlertDialog.Builder(this).setTitle("Нужна ссылка, не название")
+            .setMessage(help)
+            .setPositiveButton("Готовые тесты") { _,_ -> choosePreset() }
+            .setNegativeButton("Закрыть",null).show()
+    }
     private fun stop() {
         generation++
         sdkView?.release(); sdkView=null
