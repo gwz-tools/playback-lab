@@ -22,6 +22,64 @@ class MainActivity : Activity() {
     private lateinit var startButton: Button
     private lateinit var resultRow: LinearLayout
     private lateinit var reportButton: Button
+    private lateinit var modeButton: Button
+    private lateinit var timerText: TextView
+    private var mode=""
+    private var evidence=AttemptEvidence()
+    private var initialNetwork=""
+    private val clock=android.os.Handler(android.os.Looper.getMainLooper())
+    private var tick: Runnable?=null
+    private fun elapsed()=if(start==0L) 0L else SystemClock.elapsedRealtime()-start
+    private fun isYoutube()=step<tests.size && tests[step].engine in setOf("sdk","raw")
+    private fun networkSnapshot():String {
+        val cm=getSystemService(CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val c=cm.getNetworkCapabilities(cm.activeNetwork) ?: return "network=none"
+        return "system_vpn="+c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)+
+            " wifi="+c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)+
+            " cellular="+c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)+
+            " ethernet="+c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)+
+            " validated="+c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+    private fun deviceInfo():String {
+        val w=if(android.os.Build.VERSION.SDK_INT>=26) WebView.getCurrentWebViewPackage() else null
+        val tv=(getSystemService(UI_MODE_SERVICE) as android.app.UiModeManager).currentModeType==android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        return "device sdk=${android.os.Build.VERSION.SDK_INT} tv=$tv webview=${w?.packageName ?: "unknown"} version=${w?.versionName ?: "unknown"} lab=0.4"
+    }
+    private fun selectMode() {
+        if(started || step!=0)return
+        android.app.AlertDialog.Builder(this).setTitle("Как сейчас подключено устройство?")
+            .setItems(arrayOf("VPN","Без VPN и ByeDPI","Внешний ByeDPI")) { _,n ->
+                mode=listOf("VPN","DIRECT","EXTERNAL_BYEDPI")[n]
+                event("declared_mode=$mode "+networkSnapshot())
+                render()
+            }.setNegativeButton("Отмена",null).show()
+    }
+    private fun updateGate() {
+        if(!::timerText.isInitialized || !started || step>=tests.size)return
+        val e=elapsed()
+        val pass=evidence.canPass(isYoutube(),e)
+        val fail=evidence.canFail(e)
+        resultRow.getChildAt(0).isEnabled=pass
+        resultRow.getChildAt(1).isEnabled=fail
+        timerText.text=when {
+            evidence.failure!=null -> "Ошибка: ${evidence.failure} · отметь результат"
+            pass -> if(isYoutube()) "10 секунд движения подтверждены. Проверь звук и изображение." else "Можно оценить изображение и звук вручную."
+            fail -> "45 секунд прошло. Если видео не идёт — отметь отказ; можно продолжить ждать."
+            else -> "Наблюдение: ${e/1000} с · "+if(isYoutube()) "ждём 10 секунд реального движения" else "оценка доступна через 15 секунд"
+        }
+    }
+    private fun startTicker() {
+        tick?.let { clock.removeCallbacks(it) }
+        val g=generation
+        val task=object:Runnable {
+            override fun run() {
+                if(g!=generation || !started)return
+                updateGate()
+                clock.postDelayed(this,250)
+            }
+        }
+        tick=task; clock.post(task)
+    }
     private lateinit var stage: FrameLayout
     private var sdkView: YouTubePlayerView? = null
     private var web: WebView? = null
@@ -48,6 +106,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         step=(savedInstanceState?.getInt("step") ?: 0).coerceIn(0,tests.size)
         attempt=savedInstanceState?.getInt("attempt") ?: 0
+        mode=savedInstanceState?.getString("mode") ?: ""
         savedInstanceState?.getStringArrayList("results")?.let { results.addAll(it) }
         savedInstanceState?.getStringArrayList("lines")?.let { lines.addAll(it) }
         val root = LinearLayout(this).apply {
@@ -59,6 +118,10 @@ class MainActivity : Activity() {
         root.addView(heading)
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=tests.size }
         root.addView(progress,LinearLayout.LayoutParams(-1,-2))
+        modeButton=Button(this).apply { setOnClickListener { selectMode() }; isFocusable=true }
+        root.addView(modeButton)
+        timerText=TextView(this).apply { textSize=13f }
+        root.addView(timerText)
         hint=TextView(this).apply { textSize=15f }
         root.addView(hint)
         startButton=Button(this).apply { setOnClickListener { runStep() }; isFocusable=true }
@@ -79,36 +142,41 @@ class MainActivity : Activity() {
         reportButton=Button(this).apply { text="Отправить отчёт"; setOnClickListener { shareReport() }; isFocusable=true }
         root.addView(reportButton)
         setContentView(root)
-        val w=if(android.os.Build.VERSION.SDK_INT>=26) WebView.getCurrentWebViewPackage() else null
-        event("device sdk=${android.os.Build.VERSION.SDK_INT} webview=${w?.packageName ?: "unknown"} version=${w?.versionName ?: "unknown"} lab=0.3")
+        event(deviceInfo())
         render()
     }
     private fun event(s: String) {
         val line="t=${if(start==0L) 0 else SystemClock.elapsedRealtime()-start}ms $s"
         Log.i("TELIK_LAB",line)
         lines.addLast(line)
-        while(lines.size>250) lines.removeFirst()
+        while(lines.size>500) lines.removeFirst()
         if(::output.isInitialized) output.text=lines.takeLast(2).joinToString("\n")
     }
     private fun render() {
         progress.progress=step
         val done=step>=tests.size
         heading.text=if(done) "Все тесты завершены" else "Шаг ${step+1} из ${tests.size}"
-        hint.text=if(done) "Результаты: ${results.count { it.endsWith("PASS_VISUAL") }} показывает, ${results.count { it.endsWith("FAIL_VISUAL") }} не показывает, ${results.count { it.endsWith("SKIPPED") }} пропущено."
+        modeButton.text=if(mode.isEmpty()) "Выбери сетевой режим" else "Режим: "+when(mode) { "VPN"->"VPN"; "DIRECT"->"Без VPN / DPI"; else->"Внешний ByeDPI" }
+        modeButton.isEnabled=step==0 && !started
+        if(!started) timerText.text=if(done) "Отправь отчёт, затем начни новый прогон." else ""
+        hint.text=if(done) "Результаты: ${results.count { it.contains("result=PASS_VISUAL ") }} показывает, ${results.count { it.contains("result=FAIL_VISUAL ") }} не показывает, ${results.count { it.contains("result=SKIPPED ") }} пропущено; ${results.count { it.contains("result=NETWORK_CHANGED ") }} сеть изменилась."
             else tests[step].title + if(started) "\nНажми ▶ внутри плеера. Посмотри 10–15 секунд, проверь звук и изображение, затем отметь результат." else "\nНажми кнопку ниже. Это тест для взрослого."
         startButton.text=if(done) "Начать заново" else if(started) "Повторить этот шаг" else "Запустить шаг ${step+1}"
+        startButton.isEnabled=done || mode.isNotEmpty()
         for(k in 0 until resultRow.childCount) {
-            resultRow.getChildAt(k).isEnabled=!done && (started || k==2)
+            resultRow.getChildAt(k).isEnabled=!done && mode.isNotEmpty() && k==2
         }
         resultRow.visibility=if(done) android.view.View.GONE else android.view.View.VISIBLE
         reportButton.text=if(done) "Готово · отправить полный отчёт" else "Отправить текущий отчёт"
-        if(done) reportButton.requestFocus() else if(!started) startButton.requestFocus()
+        updateGate()
+        if(done) reportButton.requestFocus() else if(!started) { if(mode.isEmpty()) modeButton.requestFocus() else startButton.requestFocus() }
     }
     private fun runStep() {
         if(step>=tests.size) {
             stop(); results.clear(); lines.clear(); step=0; attempt=0; started=false; start=0L
-            event("new_session"); render(); return
+            mode=""; event(deviceInfo()); event("new_session"); render(); return
         }
+        if(mode.isEmpty()) { selectMode(); return }
         val t=tests[step]
         if(t.engine=="vk") {
             val field=EditText(this).apply { hint="https://vkvideo.ru/video_ext.php?..."; setSingleLine(true); inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI }
@@ -128,37 +196,45 @@ class MainActivity : Activity() {
     private fun runSelected(t: Test,value: String) {
         started=true; attempt++
         stop(); start=0L
-        event("step=${step+1} attempt=$attempt engine=${t.engine}")
+        evidence=AttemptEvidence(); initialNetwork=networkSnapshot()
+        event("step=${step+1} attempt=$attempt engine=${t.engine} declared_mode=$mode $initialNetwork")
         when(t.engine) {
             "sdk" -> launchSdk(requireNotNull(Inputs.youtube(value)))
             "raw" -> launchRaw(requireNotNull(Inputs.youtube(value)))
             "rutube" -> launchEmbed("rutube",requireNotNull(Inputs.rutube(value)))
             "vk" -> launchEmbed("vk",value)
         }
-        render()
+        render(); startTicker()
     }
     private fun mark(value: String) {
-        if(step>=tests.size || (!started && value!="SKIPPED"))return
+        if(step>=tests.size || mode.isEmpty() || (!started && value!="SKIPPED"))return
+        if(value=="PASS_VISUAL" && !evidence.canPass(isYoutube(),elapsed()))return
+        if(value=="FAIL_VISUAL" && !evidence.canFail(elapsed()))return
         val t=tests[step]
-        val entry="step=${step+1} ${t.title} engine=${t.engine} result=$value"
+        val endNet=networkSnapshot()
+        val changed=started && initialNetwork!=endNet
+        val verdict=if(changed && value!="SKIPPED") "NETWORK_CHANGED" else value
+        val entry="step=${step+1} ${t.title} engine=${t.engine} result=$verdict operator=$value elapsed_ms=${elapsed()} ${if(started) evidence.summary() else "not_started"} end_$endNet"
+        if(changed) event("network_snapshot_changed; repeat for comparable evidence")
         results.add(entry); event(entry)
         stop(); start=0L; started=false; step++; attempt=0
         render()
     }
     private fun shareReport() {
-        val report="TELIK Playback Lab 0.3\nШагов завершено: $step/${tests.size}\nОценка оператора (не автоматическая приёмка):\n"+
+        val report="TELIK Playback Lab 0.4\n"+deviceInfo()+"\nРежим (выбран вручную): $mode\nШагов завершено: $step/${tests.size}\nОценка оператора + технические признаки (не окончательная приёмка):\n"+
             results.joinToString("\n")+"\n\nДиагностика:\n"+lines.joinToString("\n")
         val i=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_TEXT,report) }
         startActivity(Intent.createChooser(i,"Диагностика"))
     }
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putInt("step",step); outState.putInt("attempt",attempt)
+        outState.putInt("step",step); outState.putInt("attempt",attempt); outState.putString("mode",mode)
         outState.putStringArrayList("results",ArrayList(results))
         outState.putStringArrayList("lines",ArrayList(lines))
         super.onSaveInstanceState(outState)
     }
     private fun stop() {
         generation++
+        tick?.let { clock.removeCallbacks(it) }; tick=null
         sdkView?.release(); sdkView=null
         web?.let { it.stopLoading(); stage.removeView(it); it.destroy() }; web=null
         if(::stage.isInitialized) stage.removeAllViews()
@@ -176,22 +252,23 @@ class MainActivity : Activity() {
         v.initialize(object: AbstractYouTubePlayerListener() {
             override fun onReady(youTubePlayer: YouTubePlayer) {
                 if(g!=generation)return
-                event("sdk ready; cue exact id=$id"); youTubePlayer.cueVideo(id,0f)
+                evidence.ready(); event("sdk ready; cue exact id=$id"); youTubePlayer.cueVideo(id,0f)
             }
             override fun onVideoId(youTubePlayer: YouTubePlayer, videoId: String) {
                 if(g!=generation)return
-                event(if(videoId==id) "sdk id_match" else "sdk id_mismatch")
+                evidence.identity(videoId==id); event(if(videoId==id) "sdk id_match" else "sdk id_mismatch")
                 if(videoId!=id) youTubePlayer.pause()
             }
             override fun onStateChange(youTubePlayer: YouTubePlayer,state: PlayerConstants.PlayerState) {
-                if(g==generation) event("sdk state=${state.name}")
+                if(g==generation) { evidence.state(state==PlayerConstants.PlayerState.PLAYING,elapsed()); event("sdk state=${state.name}") }
             }
             override fun onError(youTubePlayer: YouTubePlayer,error: PlayerConstants.PlayerError) {
                 if(g!=generation)return
-                event("sdk error=${error.name} (101/150 share one enum; use YT raw for exact code)")
+                evidence.error("SDK_"+error.name); event("sdk error=${error.name} (101/150 share one enum; use YT raw for exact code)")
             }
             override fun onCurrentSecond(youTubePlayer: YouTubePlayer,second: Float) {
                 if(g!=generation)return
+                evidence.sample(second.toDouble(),elapsed())
                 val sec=second.toInt()
                 if(sec>=0 && sec/10!=lastSecond) { lastSecond=sec/10; event("sdk position_s=$sec") }
             }
@@ -220,15 +297,30 @@ class MainActivity : Activity() {
                 if(g==generation)event("web page_finished (NOT proof of playback)")
             }
             override fun onReceivedError(view: WebView,request: WebResourceRequest,error: WebResourceError) {
-                if(g==generation && request.isForMainFrame) event("web main_error=${error.errorCode}")
+                if(g==generation && request.isForMainFrame) { evidence.error("WEB_"+error.errorCode); event("web main_error=${error.errorCode}") }
             }
             override fun onReceivedHttpError(view: WebView,request: WebResourceRequest,errorResponse: WebResourceResponse) {
-                if(g==generation && request.isForMainFrame) event("web main_http=${errorResponse.statusCode}")
+                if(g==generation && request.isForMainFrame) { evidence.error("HTTP_"+errorResponse.statusCode); event("web main_http=${errorResponse.statusCode}") }
             }
         }
         w.webChromeClient=object: WebChromeClient() {
             override fun onConsoleMessage(message: ConsoleMessage): Boolean {
-                if(raw && g==generation && Regex("LAB:(ready|error:[0-9]{1,3}|state:-?[0-9]{1,2}|id_match|id_mismatch)").matches(message.message())) event("raw "+message.message().removePrefix("LAB:"))
+                val m=message.message()
+                if(raw && g==generation && Regex("LAB:(ready|error:[0-9]{1,3}|state:-?[0-9]{1,2}|id_match|id_mismatch|pos:[0-9]{1,7})").matches(m)) {
+                    val v=m.removePrefix("LAB:")
+                    when {
+                        v=="ready" -> evidence.ready()
+                        v=="id_match" -> evidence.identity(true)
+                        v=="id_mismatch" -> evidence.identity(false)
+                        v.startsWith("state:") -> evidence.state(v=="state:1",elapsed())
+                        v.startsWith("error:") -> evidence.error("IFRAME_"+v.substringAfter(":"))
+                        v.startsWith("pos:") -> evidence.sample(v.substringAfter(":").toDouble()/1000.0,elapsed())
+                    }
+                    if(!v.startsWith("pos:") || v.substringAfter(":").toInt()/10000!=lastSecond) {
+                        if(v.startsWith("pos:"))lastSecond=v.substringAfter(":").toInt()/10000
+                        event("raw "+v)
+                    }
+                }
                 // Never echo arbitrary console text, URLs, credentials or signed query strings.
                 return true
             }
@@ -252,11 +344,12 @@ function onYouTubeIframeAPIReady(){
 p=new YT.Player('p',{width:'100%',height:'100%',host:'https://www.youtube-nocookie.com',videoId:'$id',
 playerVars:{origin:'https://app.telik.playbacklab',autoplay:0,controls:1,rel:0,fs:0},
 events:{onReady:function(){console.log('LAB:ready');},onError:function(e){console.log('LAB:error:'+Number(e.data));},onStateChange:function(e){console.log('LAB:state:'+Number(e.data));if(e.data===1){var match=p.getVideoData().video_id==='$id';console.log(match?'LAB:id_match':'LAB:id_mismatch');if(!match)p.pauseVideo();}}}});
+setInterval(function(){try{if(p.getPlayerState()===1&&p.getVideoData().video_id==='$id'){var v=Math.floor(p.getCurrentTime()*1000);if(v>=0&&v<=9999999)console.log('LAB:pos:'+v);}}catch(e){}},1000);
 }
 </script><script src="https://www.youtube.com/iframe_api"></script></body></html>"""
         w.loadDataWithBaseURL("https://app.telik.playbacklab",html,"text/html","UTF-8",null)
         stage.postDelayed({ if(g==generation)event("raw checkpoint 20s; inspect callbacks") },20000)
     }
-    override fun onStop() { stop(); started=false; if(::heading.isInitialized) render(); super.onStop() }
+    override fun onStop() { if(started)event("attempt_interrupted; restart current step"); stop(); started=false; if(::heading.isInitialized) render(); super.onStop() }
     override fun onDestroy() { stop(); super.onDestroy() }
 }
