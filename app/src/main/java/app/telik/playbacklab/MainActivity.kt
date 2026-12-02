@@ -15,8 +15,13 @@ import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFram
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.views.YouTubePlayerView
 
 class MainActivity : Activity() {
-    private lateinit var input: EditText
     private lateinit var output: TextView
+    private lateinit var heading: TextView
+    private lateinit var hint: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var startButton: Button
+    private lateinit var resultRow: LinearLayout
+    private lateinit var reportButton: Button
     private lateinit var stage: FrameLayout
     private var sdkView: YouTubePlayerView? = null
     private var web: WebView? = null
@@ -24,93 +29,133 @@ class MainActivity : Activity() {
     private var start = 0L
     private var lastSecond = -1
     private val lines = ArrayDeque<String>()
+    private val results = ArrayList<String>()
+    private var step = 0
+    private var started = false
+    private var attempt = 0
+    private data class Test(val title: String, val engine: String, val value: String)
+    private val tests = listOf(
+        Test("Маша и Медведь · YouTube, способ 1", "sdk", "1V3ZY_TXKwU"),
+        Test("Маша и Медведь · YouTube, способ 2", "raw", "1V3ZY_TXKwU"),
+        Test("Смешарики · сборник 7 сезона, способ 1", "sdk", "DknIVRDykZw"),
+        Test("Смешарики · тот же сборник, способ 2", "raw", "DknIVRDykZw"),
+        Test("YouTube · контрольное видео", "sdk", "M7lc1UVf-VE"),
+        Test("Зебра в клеточку · Сезон дождей · RUTUBE", "rutube", "06d0c487ca68637a3c7bc89ac44b0213"),
+        Test("Зебра в клеточку · Мостик · RUTUBE", "rutube", "f4ecb7842ad3d26d6770c6eeb96a1564"),
+        Test("VK Видео · публичный мультфильм", "vk", "")
+    )
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setPadding(16,12,16,12) }
-        root.addView(TextView(this).apply {
-            text="TELIK Playback Lab 0.2 • тест для взрослых\nТолько публичные разрешённые ролики. Вход в аккаунт не нужен."
-            textSize=16f
-        })
-        input=EditText(this).apply { hint="Вставь ссылку или выбери готовый тест"; setSingleLine(true); inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI }
-        root.addView(input)
-        val presets=Button(this).apply {
-            text="Готовые тесты · Маша / контроль / RUTUBE"
-            setOnClickListener { choosePreset() }
-            isFocusable=true
+        step=(savedInstanceState?.getInt("step") ?: 0).coerceIn(0,tests.size)
+        attempt=savedInstanceState?.getInt("attempt") ?: 0
+        savedInstanceState?.getStringArrayList("results")?.let { results.addAll(it) }
+        savedInstanceState?.getStringArrayList("lines")?.let { lines.addAll(it) }
+        val root = LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            val p=(12*resources.displayMetrics.density).toInt()
+            setPadding(p,p,p,p)
         }
-        root.addView(presets)
-        val row1=LinearLayout(this)
-        val row2=LinearLayout(this)
-        fun button(row: LinearLayout, title: String, action: ()->Unit) {
-            row.addView(Button(this).apply { text=title; setOnClickListener { action() }; isFocusable=true },LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f))
-        }
-        button(row1,"YT SDK") { youtubeInput()?.let { hideKeyboard(); launchSdk(it) } ?: invalid("YouTube") }
-        button(row1,"YT raw") { youtubeInput()?.let { hideKeyboard(); launchRaw(it) } ?: invalid("YouTube") }
-        button(row1,"Стоп") { stop(); event("stopped") }
-        button(row2,"RUTUBE") { Inputs.rutube(input.text.toString())?.let { hideKeyboard(); launchEmbed("rutube",it) } ?: invalid("RUTUBE") }
-        button(row2,"VK Видео") { Inputs.vk(input.text.toString())?.let { hideKeyboard(); launchEmbed("vk",it) } ?: invalid("VK") }
-        button(row2,"Отчёт") {
-            val i=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_TEXT,lines.joinToString("\n")) }
-            startActivity(Intent.createChooser(i,"Диагностика"))
-        }
-        root.addView(row1); root.addView(row2)
-        output=TextView(this).apply { textSize=13f; maxLines=4; setTextIsSelectable(true) }
-        root.addView(output)
+        heading=TextView(this).apply { textSize=20f; setTextColor(Color.WHITE) }
+        root.addView(heading)
+        progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=tests.size }
+        root.addView(progress,LinearLayout.LayoutParams(-1,-2))
+        hint=TextView(this).apply { textSize=15f }
+        root.addView(hint)
+        startButton=Button(this).apply { setOnClickListener { runStep() }; isFocusable=true }
+        root.addView(startButton)
         stage=FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        root.addView(stage,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
+        root.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
+        output=TextView(this).apply { textSize=12f; maxLines=2; setTextIsSelectable(true) }
+        root.addView(output)
+        resultRow=LinearLayout(this)
+        fun answer(label: String, value: String) {
+            resultRow.addView(Button(this).apply { text=label; isFocusable=true; setOnClickListener { mark(value) } },
+                LinearLayout.LayoutParams(0,-2,1f))
+        }
+        answer("Показывает","PASS_VISUAL")
+        answer("Не показывает","FAIL_VISUAL")
+        answer("Пропустить","SKIPPED")
+        root.addView(resultRow)
+        reportButton=Button(this).apply { text="Отправить отчёт"; setOnClickListener { shareReport() }; isFocusable=true }
+        root.addView(reportButton)
         setContentView(root)
         val w=if(android.os.Build.VERSION.SDK_INT>=26) WebView.getCurrentWebViewPackage() else null
-        event("device sdk=${android.os.Build.VERSION.SDK_INT} webview=${w?.packageName ?: "unknown"} version=${w?.versionName ?: "unknown"}")
+        event("device sdk=${android.os.Build.VERSION.SDK_INT} webview=${w?.packageName ?: "unknown"} version=${w?.versionName ?: "unknown"} lab=0.3")
+        render()
     }
     private fun event(s: String) {
         val line="t=${if(start==0L) 0 else SystemClock.elapsedRealtime()-start}ms $s"
         Log.i("TELIK_LAB",line)
         lines.addLast(line)
-        while(lines.size>100) lines.removeFirst()
-        if(::output.isInitialized) output.text=lines.takeLast(4).joinToString("\n")
+        while(lines.size>250) lines.removeFirst()
+        if(::output.isInitialized) output.text=lines.takeLast(2).joinToString("\n")
     }
-    private data class Preset(val title: String, val url: String, val provider: String)
-    private val presets = listOf(
-        Preset("YouTube • Маша и Медведь — Первая встреча", "https://www.youtube.com/watch?v=1V3ZY_TXKwU", "youtube"),
-        Preset("YouTube • Маша и Медведь — первые серии", "https://www.youtube.com/watch?v=5AaCJZ4xhcM", "youtube"),
-        Preset("YouTube • контрольный пример IFrame API", "https://www.youtube.com/watch?v=M7lc1UVf-VE", "youtube"),
-        Preset("RUTUBE • Зебра в клеточку — Сезон дождей (Союзмультфильм)", "https://rutube.ru/video/06d0c487ca68637a3c7bc89ac44b0213/", "rutube"),
-        Preset("RUTUBE • Зебра в клеточку — Мостик (Союзмультфильм)", "https://rutube.ru/video/f4ecb7842ad3d26d6770c6eeb96a1564/", "rutube")
-    )
-    private fun hideKeyboard() {
-        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
-            .hideSoftInputFromWindow(input.windowToken,0)
-        input.clearFocus()
-    }
-    private fun choosePreset() {
-        hideKeyboard()
-        android.app.AlertDialog.Builder(this).setTitle("Готовые тесты (не результаты поиска)")
-            .setItems(presets.map { it.title }.toTypedArray()) { _, which ->
-                val p=presets[which]; input.setText(p.url)
-                if(p.provider=="youtube") {
-                    android.app.AlertDialog.Builder(this).setTitle("Выбери тест для этого же видео")
-                        .setItems(arrayOf("YT SDK","YT raw")) { _, mode ->
-                            Inputs.youtube(p.url)?.let { if(mode==0) launchSdk(it) else launchRaw(it) }
-                        }.setNegativeButton("Отмена",null).show()
-                } else Inputs.rutube(p.url)?.let { launchEmbed("rutube",it) }
-            }.setNegativeButton("Отмена",null).show()
-    }
-    private fun youtubeInput(): String? {
-        val s=input.text.toString().trim()
-        return Inputs.youtube(s)
-    }
-    private fun invalid(provider: String) {
-        hideKeyboard()
-        event("invalid_input provider=$provider (player_not_started)")
-        val help=when(provider) {
-            "YouTube" -> "Введи ссылку youtube.com/watch?v=… или 11-символьный ID. Для Маши выбери готовый тест."
-            "RUTUBE" -> "Введи ссылку rutube.ru/video/… или выбери готовый тест."
-            else -> "На сайте VK Видео выбери публичный ролик и скопируй исходную ссылку video_ext.php из кода встраивания. Не вводи закрытые ссылки."
+    private fun render() {
+        progress.progress=step
+        val done=step>=tests.size
+        heading.text=if(done) "Все тесты завершены" else "Шаг ${step+1} из ${tests.size}"
+        hint.text=if(done) "Результаты: ${results.count { it.endsWith("PASS_VISUAL") }} показывает, ${results.count { it.endsWith("FAIL_VISUAL") }} не показывает, ${results.count { it.endsWith("SKIPPED") }} пропущено."
+            else tests[step].title + if(started) "\nНажми ▶ внутри плеера. Посмотри 10–15 секунд, проверь звук и изображение, затем отметь результат." else "\nНажми кнопку ниже. Это тест для взрослого."
+        startButton.text=if(done) "Начать заново" else if(started) "Повторить этот шаг" else "Запустить шаг ${step+1}"
+        for(k in 0 until resultRow.childCount) {
+            resultRow.getChildAt(k).isEnabled=!done && (started || k==2)
         }
-        android.app.AlertDialog.Builder(this).setTitle("Нужна ссылка, не название")
-            .setMessage(help)
-            .setPositiveButton("Готовые тесты") { _,_ -> choosePreset() }
-            .setNegativeButton("Закрыть",null).show()
+        resultRow.visibility=if(done) android.view.View.GONE else android.view.View.VISIBLE
+        reportButton.text=if(done) "Готово · отправить полный отчёт" else "Отправить текущий отчёт"
+        if(done) reportButton.requestFocus() else if(!started) startButton.requestFocus()
+    }
+    private fun runStep() {
+        if(step>=tests.size) {
+            stop(); results.clear(); lines.clear(); step=0; attempt=0; started=false; start=0L
+            event("new_session"); render(); return
+        }
+        val t=tests[step]
+        if(t.engine=="vk") {
+            val field=EditText(this).apply { hint="https://vkvideo.ru/video_ext.php?..."; setSingleLine(true); inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI }
+            val dialog=android.app.AlertDialog.Builder(this).setTitle("VK Видео (необязательно)")
+                .setMessage("Вставь оригинальную embed-ссылку публичного ролика от правообладателя без 18+ и без входа. Если её нет, пропусти этот шаг.")
+                .setView(field).setPositiveButton("Запустить",null).setNegativeButton("Отмена",null).create()
+            dialog.setOnShowListener {
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val url=Inputs.vk(field.text.toString())
+                    if(url==null) { field.error="Нужна публичная ссылка video_ext.php"; return@setOnClickListener }
+                    dialog.dismiss(); runSelected(t,url)
+                }
+            }
+            dialog.show()
+        } else runSelected(t,t.value)
+    }
+    private fun runSelected(t: Test,value: String) {
+        started=true; attempt++
+        stop(); start=0L
+        event("step=${step+1} attempt=$attempt engine=${t.engine}")
+        when(t.engine) {
+            "sdk" -> launchSdk(requireNotNull(Inputs.youtube(value)))
+            "raw" -> launchRaw(requireNotNull(Inputs.youtube(value)))
+            "rutube" -> launchEmbed("rutube",requireNotNull(Inputs.rutube(value)))
+            "vk" -> launchEmbed("vk",value)
+        }
+        render()
+    }
+    private fun mark(value: String) {
+        if(step>=tests.size || (!started && value!="SKIPPED"))return
+        val t=tests[step]
+        val entry="step=${step+1} ${t.title} engine=${t.engine} result=$value"
+        results.add(entry); event(entry)
+        stop(); start=0L; started=false; step++; attempt=0
+        render()
+    }
+    private fun shareReport() {
+        val report="TELIK Playback Lab 0.3\nШагов завершено: $step/${tests.size}\nОценка оператора (не автоматическая приёмка):\n"+
+            results.joinToString("\n")+"\n\nДиагностика:\n"+lines.joinToString("\n")
+        val i=Intent(Intent.ACTION_SEND).apply { type="text/plain"; putExtra(Intent.EXTRA_TEXT,report) }
+        startActivity(Intent.createChooser(i,"Диагностика"))
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("step",step); outState.putInt("attempt",attempt)
+        outState.putStringArrayList("results",ArrayList(results))
+        outState.putStringArrayList("lines",ArrayList(lines))
+        super.onSaveInstanceState(outState)
     }
     private fun stop() {
         generation++
@@ -212,6 +257,6 @@ events:{onReady:function(){console.log('LAB:ready');},onError:function(e){consol
         w.loadDataWithBaseURL("https://app.telik.playbacklab",html,"text/html","UTF-8",null)
         stage.postDelayed({ if(g==generation)event("raw checkpoint 20s; inspect callbacks") },20000)
     }
-    override fun onStop() { stop(); super.onStop() }
+    override fun onStop() { stop(); started=false; if(::heading.isInitialized) render(); super.onStop() }
     override fun onDestroy() { stop(); super.onDestroy() }
 }

@@ -1,4 +1,4 @@
-# TELIK Playback Lab 0.2
+# TELIK Playback Lab 0.3
 
 Independent Android and Android TV diagnostic app, adult testing only. No private TELIK sources, keys, playlists, user accounts or cloud access. Public and authorized videos only; no bypass of access restrictions. Not a child-safe player, no automatic fallback or catalogue search.
 
@@ -13,3 +13,5 @@ Independent Android and Android TV diagnostic app, adult testing only. No privat
 - Build: Actions > Build Playback Lab; APK in artifact after successful build. Public standard Ubuntu runner; no secrets or release publishing. Local: JDK17, Android SDK36, Gradle 8.14.3; gradle :app:testDebugUnitTest :app:assembleDebug.
 
 0.2: ready-to-run public test fixtures from official YouTube Masha and the Bear and RUTUBE Soyuzmultfilm pages, plus YouTube documented API sample. These URLs are catalogue fixtures only; embedding and playback not verified. Choose a preset, then press play inside the provider controls. Title search is not supported. VK still requires a provider-issued public embed URL. Debug signing keys may vary between CI builds; uninstall ONLY the lab if Android reports signature mismatch (lab data will be lost).
+
+0.3 guided wizard replaces manual engine buttons. Eight sequential checks: same Masha ID in SDK/raw; same Smeshariki season 7 ID DknIVRDykZw in SDK/raw (https://www.youtube.com/watch?v=DknIVRDykZw); official API control; two existing RUTUBE fixtures; optional VK provider-issued public embed URL. Press start then play within the provider, watch 10–15 seconds and mark visual pass/fail/skip. Results advance one step without autoplay; retry remains on current step. Operator results separate from callback logs; report includes all decisions and bounded diagnostic tail. VK has no prefilled verified public fixture. On background/rotation player stops; resume by restarting current step. No PIN/age enforcement, no child deployment or changes to main TELIK. No claim that all fixtures are playable.
